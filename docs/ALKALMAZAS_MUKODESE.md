@@ -56,7 +56,7 @@ szokásos Hugging Face gyorsítótárba kerülhetnek; az egyszerű `/generate`
 kérésadatai nem kerülnek alkalmazásoldali tárolóba.
 Az API működési naplója továbbra is rögzíthet kérésmetaadatokat és hibakódokat.
 
-## Önálló RAG-alapú értékelés
+## Önálló RAG-alapú jogszabálykeresés
 
 A `POST /generate-rag` mindkét üzemmódban külön végpont, nem módosítja a
 `/generate` működését. Kötelező a nem üres `message`; opcionális a `bank`
@@ -68,14 +68,17 @@ A `POST /generate-rag` mindkét üzemmódban külön végpont, nem módosítja a
 {"message":"Miért vontak le átutalási díjat?","bank":"OTP","retrieval_top_k":5}
 ```
 
-A végpont a kiválasztott bank indexében keres, és a találatok szövegét az
-üzenettel és az esetleges tényekkel együtt az LLM-nek adja értékelésre.
+A végpont a kiválasztott bank indexében keres az üzenet, az esetleges tények
+és kategória alapján. Az LLM a találatok közül a legrelevánsabbnak ítélt
+jogszabályrészletet választja ki, nem értékeli a panaszt és nem ír ügyfélválaszt.
 Nem igényel és nem fogad szabálymotor-döntést, és nem futtat automatikus
 előfeldolgozást vagy anonimizálást: szükség esetén a kliens előbb hívja a
 `/preprocessing` végpontot, és annak eredményét adja át. A válasz
 `response`, `sources`, modelladatok és `prompt_version: "rag"` mezőket
-tartalmaz. A források és az LLM kimenete nem garantálja az értékelés
-ténybeli helyességét; a következtetés ellenőrzést igényelhet.
+tartalmaz. A `response` a kiválasztott forrásból szó szerint átvett részlet,
+a `sources` csak az azt tartalmazó teljes indexelt szövegrészletet adja vissza.
+A rendszer ellenőrzi a szó szerinti egyezést, de a jogszabály relevanciáját,
+hatályosságát és alkalmazhatóságát nem garantálja; ezek ellenőrzést igényelnek.
 
 Előzetesen indexelni kell a bank dokumentumait:
 `python -m app.services.index_documents --bank OTP` vagy
@@ -86,7 +89,9 @@ embedding modellnek az indexeléskor használttal egyeznie kell.
 A `RETRIEVAL_ENABLED` kapcsoló az új végpontra nem vonatkozik. A keresés
 és az embedding modell csak az új végpont hívásakor indul. Ha nincs megfelelő
 találat, a végpont `404 RETRIEVAL_NO_SOURCES` hibát ad LLM-hívás nélkül;
-retrieval- vagy modellhiba esetén nem ad helyettesítő sikeres választ.
+ugyanezt a hibakódot adja, ha a modell nem talál alkalmazható részletet.
+Ha a modell nem szó szerinti részletet ad vissza, a válasz `503 LLM_UNAVAILABLE`.
+Retrieval- vagy modellhiba esetén nem ad helyettesítő sikeres választ.
 Az Uvicorn terminálnaplója jelzi a keresés és a modellhívás indulását, valamint
 sikeres befejezésük időtartamát és a kérés korrelációs azonosítóját. Ez nem
 mutatja a generálás közbeni előrehaladást; az első modellhívás idejébe a modell

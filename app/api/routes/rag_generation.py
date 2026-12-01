@@ -126,6 +126,18 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
         response = llm_service.execute(prompt, configuration)
         if not isinstance(response, str) or not response.strip():
             raise ModelExecutionError("The language model returned an empty response.")
+        response = response.strip()
+        if response == "NINCS":
+            raise APIError(
+                404, "RETRIEVAL_NO_SOURCES", "No applicable legal excerpt was found."
+            )
+        selected_source = next(
+            (source for source in sources if response in source.text), None
+        )
+        if selected_source is None:
+            raise ModelExecutionError(
+                "The language model did not return a verbatim retrieved excerpt."
+            )
     except TimeoutError as error:
         raise APIError(504, "GENERATION_TIMEOUT", "The generation request timed out.") from error
     except ModelExecutionError as error:
@@ -138,16 +150,15 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
     )
 
     result = GenerationResponse(
-        response=response.strip(),
+        response=response,
         prompt_version="rag",
         model_name=configuration.model_name,
         model_id=configuration.model_id,
         model_parameters=configuration.model_parameters,
         sources=[
             RetrievedSourceResponse.model_validate(
-                {**asdict(source), "source_id": source.source_id}
+                {**asdict(selected_source), "source_id": selected_source.source_id}
             )
-            for source in sources
         ],
     )
     _log_response(correlation_id, result.response)

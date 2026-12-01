@@ -19,7 +19,7 @@ from app.services.vector_store import ChromaVectorStore
 class FakeModel:
     def __init__(self) -> None:
         self.prompts: list[str] = []
-        self.response = "A dokumentum alapján további ellenőrzés szükséges."
+        self.response = "Szabály"
 
     def generate(self, prompt: str, **parameters: object) -> str:
         self.prompts.append(prompt)
@@ -92,6 +92,7 @@ class RagGenerationTests(unittest.TestCase):
     def test_real_retrieval_and_llm_in_both_modes(self) -> None:
         self.index("OTP", "OTP díjszabás")
         self.index("Raiffeisen", "Raiffeisen díjszabás")
+        self.model.response = "Raiffeisen díjszabás"
         for mode in ("simple", "legacy"):
             with self.subTest(mode=mode):
                 app = self.app(mode)
@@ -120,10 +121,44 @@ class RagGenerationTests(unittest.TestCase):
                 self.assertEqual(data["documents"], ["Raiffeisen díjszabás"])
                 self.assertEqual(data["message"], "Miért vontak le díjat?")
                 self.assertEqual(data["facts"], {"PRICE": ["500 Ft"]})
+                self.assertEqual(data["category"], "BANK_TRANSFER_FEES")
+                self.assertIn("verbatim in its original language", prompt)
                 self.assertNotIn("OTP díjszabás", prompt)
                 query = app.state.rag_generation_service._embedding_service.queries[0]
                 self.assertIn("BANK_TRANSFER_FEES", query)
                 self.assertIn("500 Ft", query)
+
+    def test_selected_excerpt_and_source_come_from_model_choice(self) -> None:
+        store = ChromaVectorStore(bank="OTP")
+        try:
+            store.upsert_chunks(
+                [
+                    DocumentChunk("first.txt", 0, "Másik szabály.", 0, 13),
+                    DocumentChunk("second.txt", 0, "Bevezető. Releváns szabály. Vége.", 0, 32),
+                ],
+                [[1.0, 0.0], [1.0, 0.0]],
+            )
+        finally:
+            store.close()
+        self.model.response = "Releváns szabály."
+        response = self.request(self.app(), "/generate-rag", {"message": "Panasz"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["response"], "Releváns szabály.")
+        self.assertEqual(len(response.json()["sources"]), 1)
+        self.assertEqual(response.json()["sources"][0]["source_id"], "second.txt#chunk-0")
+
+    def test_no_applicable_excerpt_and_invalid_model_output(self) -> None:
+        self.index("OTP", "Eredeti szabály.")
+        app = self.app()
+        self.model.response = "NINCS"
+        response = self.request(app, "/generate-rag", {"message": "Panasz"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "RETRIEVAL_NO_SOURCES")
+        self.model.response = "Kitalált szabály."
+        response = self.request(app, "/generate-rag", {"message": "Panasz"})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "LLM_UNAVAILABLE")
+        self.assertFalse(self.response_log_path.exists())
 
     def test_missing_sources_and_threshold_do_not_call_llm(self) -> None:
         self.index("OTP", "Szabály")
@@ -158,7 +193,7 @@ class RagGenerationTests(unittest.TestCase):
             self.assertNotIn("Magánjellegű panasz", log)
 
     def test_successful_answers_are_appended_to_response_log(self) -> None:
-        self.index("OTP", "Szabály")
+        self.index("OTP", "Első válasz.\nMásodik sor.\nMásik válasz.")
         app = self.app()
         self.model.response = "Első válasz.\nMásodik sor."
         first = self.request(app, "/generate-rag", {"message": "Panasz"})
