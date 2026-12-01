@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import json
 import os
 import tempfile
@@ -19,7 +19,7 @@ from app.services.vector_store import ChromaVectorStore
 class FakeModel:
     def __init__(self) -> None:
         self.prompts: list[str] = []
-        self.response = "Szabály"
+        self.response = "1"
 
     def generate(self, prompt: str, **parameters: object) -> str:
         self.prompts.append(prompt)
@@ -89,10 +89,81 @@ class RagGenerationTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_startup_warms_models_and_reuses_them_for_rag(self) -> None:
+        self.index("OTP", "Szabály")
+        for mode in ("simple", "legacy"):
+            with self.subTest(mode=mode), patch.dict(os.environ):
+                os.environ.pop("RAG_WARMUP_ENABLED", None)
+                self.model.prompts.clear()
+                app = self.app(mode)
+
+                async def run() -> httpx.Response:
+                    async with app.router.lifespan_context(app):
+                        embedder = app.state.rag_generation_service._embedding_service
+                        self.assertEqual(embedder.queries, ["warmup"])
+                        self.assertEqual(self.model.prompts, ["."])
+                        async with httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                            base_url="http://testserver",
+                        ) as client:
+                            response = await client.post(
+                                "/generate-rag", json={"message": "Panasz"}
+                            )
+                        self.assertIs(
+                            app.state.rag_generation_service._embedding_service, embedder
+                        )
+                        self.assertEqual(len(embedder.queries), 2)
+                        return response
+
+                with patch.object(self.model, "generate", wraps=self.model.generate) as generate:
+                    response = asyncio.run(run())
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(generate.call_args_list[0].kwargs["max_new_tokens"], 1)
+
+    def test_simple_startup_can_disable_rag_warmup(self) -> None:
+        with patch.dict(os.environ, {"RAG_WARMUP_ENABLED": "false"}):
+            app = self.app()
+
+            async def run() -> None:
+                async with app.router.lifespan_context(app):
+                    self.assertIsNone(app.state.rag_generation_service._embedding_service)
+
+            asyncio.run(run())
+        self.assertEqual(self.model.prompts, [])
+
+    def test_warmup_failure_aborts_startup(self) -> None:
+        with patch.dict(os.environ, {"RAG_WARMUP_ENABLED": "true"}):
+            app = self.app()
+
+            async def run() -> None:
+                async with app.router.lifespan_context(app):
+                    self.fail("Startup should not succeed.")
+
+            with patch.object(
+                app.state.rag_generation_service, "warm_up", side_effect=RuntimeError("failed")
+            ), self.assertLogs("app.main", level="ERROR"):
+                with self.assertRaisesRegex(RuntimeError, "failed"):
+                    asyncio.run(run())
+        self.assertEqual(self.model.prompts, [])
+
+    def test_language_model_warmup_failure_aborts_startup(self) -> None:
+        with patch.dict(os.environ, {"RAG_WARMUP_ENABLED": "true"}):
+            app = self.app()
+
+            async def run() -> None:
+                async with app.router.lifespan_context(app):
+                    self.fail("Startup should not succeed.")
+
+            with patch.object(
+                self.model, "generate", side_effect=RuntimeError("failed")
+            ), self.assertLogs("app.main", level="ERROR"):
+                with self.assertRaisesRegex(RuntimeError, "language model"):
+                    asyncio.run(run())
+
     def test_real_retrieval_and_llm_in_both_modes(self) -> None:
         self.index("OTP", "OTP díjszabás")
         self.index("Raiffeisen", "Raiffeisen díjszabás")
-        self.model.response = "Raiffeisen díjszabás"
+        self.model.response = "1"
         for mode in ("simple", "legacy"):
             with self.subTest(mode=mode):
                 app = self.app(mode)
@@ -112,17 +183,17 @@ class RagGenerationTests(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 200, response.text)
                 result = response.json()
-                self.assertEqual(result["response"], self.model.response)
+                self.assertEqual(result["response"], "Raiffeisen díjszabás")
                 self.assertEqual(result["model_name"], "test")
                 self.assertEqual(result["model_parameters"]["max_new_tokens"], 64)
                 self.assertEqual(result["sources"][0]["source_id"], "Raiffeisen.txt#chunk-0")
                 prompt = self.model.prompts[-1]
                 data = json.loads(prompt.split("\n", 1)[1])
-                self.assertEqual(data["documents"], ["Raiffeisen díjszabás"])
+                self.assertEqual(data["documents"], [{"id": 1, "text": "Raiffeisen díjszabás"}])
                 self.assertEqual(data["message"], "Miért vontak le díjat?")
                 self.assertEqual(data["facts"], {"PRICE": ["500 Ft"]})
                 self.assertEqual(data["category"], "BANK_TRANSFER_FEES")
-                self.assertIn("verbatim in its original language", prompt)
+                self.assertIn("id number", prompt)
                 self.assertNotIn("OTP díjszabás", prompt)
                 query = app.state.rag_generation_service._embedding_service.queries[0]
                 self.assertIn("BANK_TRANSFER_FEES", query)
@@ -136,14 +207,14 @@ class RagGenerationTests(unittest.TestCase):
                     DocumentChunk("first.txt", 0, "Másik szabály.", 0, 13),
                     DocumentChunk("second.txt", 0, "Bevezető. Releváns szabály. Vége.", 0, 32),
                 ],
-                [[1.0, 0.0], [1.0, 0.0]],
+                [[1.0, 0.0], [0.9, 0.1]],
             )
         finally:
             store.close()
-        self.model.response = "Releváns szabály."
+        self.model.response = "2"
         response = self.request(self.app(), "/generate-rag", {"message": "Panasz"})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["response"], "Releváns szabály.")
+        self.assertEqual(response.json()["response"], "Bevezető. Releváns szabály. Vége.")
         self.assertEqual(len(response.json()["sources"]), 1)
         self.assertEqual(response.json()["sources"][0]["source_id"], "second.txt#chunk-0")
 
@@ -154,7 +225,7 @@ class RagGenerationTests(unittest.TestCase):
         response = self.request(app, "/generate-rag", {"message": "Panasz"})
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"], "RETRIEVAL_NO_SOURCES")
-        self.model.response = "Kitalált szabály."
+        self.model.response = "7"
         response = self.request(app, "/generate-rag", {"message": "Panasz"})
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["error"]["code"], "LLM_UNAVAILABLE")
@@ -195,9 +266,9 @@ class RagGenerationTests(unittest.TestCase):
     def test_successful_answers_are_appended_to_response_log(self) -> None:
         self.index("OTP", "Első válasz.\nMásodik sor.\nMásik válasz.")
         app = self.app()
-        self.model.response = "Első válasz.\nMásodik sor."
+        self.model.response = "1"
         first = self.request(app, "/generate-rag", {"message": "Panasz"})
-        self.model.response = "Másik válasz."
+        self.model.response = "1"
         second = self.request(app, "/generate-rag", {"message": "Panasz"})
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
@@ -271,3 +342,4 @@ class RagGenerationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

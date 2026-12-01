@@ -1,3 +1,5 @@
+--extra-index-url https://download.pytorch.org/whl/cu130
+
 absl-py==2.5.0
 accelerate==1.15.0
 annotated-doc==0.0.5
@@ -56,7 +58,7 @@ sympy==1.14.0
 tensorflow==2.22.0rc0
 termcolor==3.3.0
 tokenizers==0.23.2
-torch==2.14.0
+torch==2.14.0+cu130
 tqdm==4.70.1
 transformers==5.17.0
 typer==0.27.2

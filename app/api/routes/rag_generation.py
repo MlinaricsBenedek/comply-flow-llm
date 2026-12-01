@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -131,17 +132,25 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
             raise APIError(
                 404, "RETRIEVAL_NO_SOURCES", "No applicable legal excerpt was found."
             )
-        selected_source = next(
-            (source for source in sources if response in source.text), None
-        )
-        if selected_source is None:
+        match = re.search(r"\d+", response)
+        selected_index = int(match.group()) if match else 0
+        if not 1 <= selected_index <= len(sources):
             raise ModelExecutionError(
-                "The language model did not return a verbatim retrieved excerpt."
+                "The language model did not return a valid document id."
             )
+        selected_source = sources[selected_index - 1]
+        response = selected_source.text
     except TimeoutError as error:
         raise APIError(504, "GENERATION_TIMEOUT", "The generation request timed out.") from error
     except ModelExecutionError as error:
         request.state.llm_model_name = configuration.model_name
+        logger.error(
+            "RAG: modellhiba (%.1f mp) ok=%r correlation_id=%s",
+            perf_counter() - start,
+            error.__cause__ or error,
+            correlation_id,
+            exc_info=error,
+        )
         raise APIError(503, "LLM_UNAVAILABLE", "The language model is unavailable.") from error
     logger.info(
         "RAG: modellhivas kesz (%.1f mp) correlation_id=%s",

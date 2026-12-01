@@ -1,4 +1,21 @@
-# Az alkalmazás működése
+﻿# Az alkalmazás működése
+
+## NVIDIA GPU használata
+
+A `requirements.txt` CUDA 13.0-s PyTorchot telepít. Ehhez kompatibilis NVIDIA
+GPU és illesztőprogram szükséges; a GPU nélküli telepítéshez másik PyTorch
+csomagváltozat kell. A telepítés és ellenőrzés a projekt virtuális
+környezetében Windows alatt:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+Az API-t is ugyanebből a környezetből kell indítani. A beágyazó modell CUDA-ra
+kerül, ha a PyTorch elérhetőnek látja; az LLM eszközét az automatikus
+eszközkiosztás választja ki, ezért a tényleges GPU-használatot is ellenőrizni
+kell. Induláskori előtöltésnél a modellek memóriát foglalnak.
 
 ## Alapértelmezett működés
 
@@ -50,8 +67,9 @@ a klienshez kerül; az egyszerű `/generate` végpont nem futtatja automatikusan
 az előfeldolgozást, és csak a megadott három szabálymezőt használja.
 
 Az egyszerű `/generate` esetén nincs dokumentumbetöltés, embedding vagy
-retrieval; egyszerű módban nincs kérésadat-fájlnaplózás vagy induláskori
-modellbemelegítés. A modell súlyai a
+retrieval; egyszerű módban nincs kérésadat-fájlnaplózás. A RAG előtöltése
+az egyszerű `/generate` által is használt alapértelmezett LLM-et betölti.
+A modell súlyai a
 szokásos Hugging Face gyorsítótárba kerülhetnek; az egyszerű `/generate`
 kérésadatai nem kerülnek alkalmazásoldali tárolóba.
 Az API működési naplója továbbra is rögzíthet kérésmetaadatokat és hibakódokat.
@@ -75,9 +93,8 @@ Nem igényel és nem fogad szabálymotor-döntést, és nem futtat automatikus
 előfeldolgozást vagy anonimizálást: szükség esetén a kliens előbb hívja a
 `/preprocessing` végpontot, és annak eredményét adja át. A válasz
 `response`, `sources`, modelladatok és `prompt_version: "rag"` mezőket
-tartalmaz. A `response` a kiválasztott forrásból szó szerint átvett részlet,
-a `sources` csak az azt tartalmazó teljes indexelt szövegrészletet adja vissza.
-A rendszer ellenőrzi a szó szerinti egyezést, de a jogszabály relevanciáját,
+tartalmaz. A modell csak a visszakeresett részlet sorszámát (`id`) adja vissza; a `response`
+és a `sources` a kiválasztott teljes indexelt szövegrészlet. A jogszabály relevanciáját,
 hatályosságát és alkalmazhatóságát nem garantálja; ezek ellenőrzést igényelnek.
 
 Előzetesen indexelni kell a bank dokumentumait:
@@ -86,16 +103,25 @@ Előzetesen indexelni kell a bank dokumentumait:
 A `VECTOR_STORE_DIR`, `EMBEDDING_MODEL_NAME`, `RETRIEVAL_TOP_K` és
 `RETRIEVAL_MIN_SIMILARITY` beállításokat ez a végpont is használja; az
 embedding modellnek az indexeléskor használttal egyeznie kell.
-A `RETRIEVAL_ENABLED` kapcsoló az új végpontra nem vonatkozik. A keresés
-és az embedding modell csak az új végpont hívásakor indul. Ha nincs megfelelő
+A `RETRIEVAL_ENABLED` kapcsoló az új végpontra nem vonatkozik. Alapértelmezésben
+az API induláskor előtölti és röviden bemelegíti a RAG embeddingmodelljét és
+az alapértelmezett LLM-et; az API csak ezek sikeres betöltése után fogad
+kéréseket. A folyamat időt és memóriát igényel, minden worker saját példányt
+tölt be. A bemelegítés hibája a naplóba kerül és megakadályozza az indulást.
+Kikapcsolható az indítás előtt beállított `RAG_WARMUP_ENABLED=false`
+környezeti változóval; ilyenkor az egyszerű módban a modellek első használatkor
+töltődnek be, legacy módban megmarad a korábbi LLM-bemelegítés. A
+dokumentumkeresés csak a végpont hívásakor indul. Az előtöltés nem gyorsítja
+magát a hosszú kontextuson végzett generálást.
+Ha nincs megfelelő
 találat, a végpont `404 RETRIEVAL_NO_SOURCES` hibát ad LLM-hívás nélkül;
 ugyanezt a hibakódot adja, ha a modell nem talál alkalmazható részletet.
-Ha a modell nem szó szerinti részletet ad vissza, a válasz `503 LLM_UNAVAILABLE`.
+Ha a modell nem érvényes részletsorszámot ad vissza, a válasz `503 LLM_UNAVAILABLE`.
 Retrieval- vagy modellhiba esetén nem ad helyettesítő sikeres választ.
 Az Uvicorn terminálnaplója jelzi a keresés és a modellhívás indulását, valamint
 sikeres befejezésük időtartamát és a kérés korrelációs azonosítóját. Ez nem
-mutatja a generálás közbeni előrehaladást; az első modellhívás idejébe a modell
-betöltése is beleszámít.
+mutatja a generálás közbeni előrehaladást; kikapcsolt előtöltés esetén az első
+modellhívás idejébe a modell betöltése is beleszámít.
 A sikeres `/generate-rag` válasz szövege a repository
 `logs/rag_responses.jsonl` fájljába is bekerül, időponttal és korrelációs
 azonosítóval, soronként egy JSON-objektumként. A fájl érzékeny adatokat is
