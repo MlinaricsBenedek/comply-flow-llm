@@ -87,14 +87,14 @@ A `POST /generate-rag` mindkét üzemmódban külön végpont, nem módosítja a
 ```
 
 A végpont a kiválasztott bank indexében keres az üzenet, az esetleges tények
-és kategória alapján. Az LLM a találatok közül a legrelevánsabbnak ítélt
-jogszabályrészletet választja ki, nem értékeli a panaszt és nem ír ügyfélválaszt.
+és kategória alapján, majd a talált dokumentumrészletek alapján az LLM közvetlenül
+megválaszolja a panaszt (udvarias magyar ügyfélválasz, a forrásokra hivatkozva).
 Nem igényel és nem fogad szabálymotor-döntést, és nem futtat automatikus
 előfeldolgozást vagy anonimizálást: szükség esetén a kliens előbb hívja a
 `/preprocessing` végpontot, és annak eredményét adja át. A válasz
 `response`, `sources`, modelladatok és `prompt_version: "rag"` mezőket
-tartalmaz. A modell csak a visszakeresett részlet sorszámát (`id`) adja vissza; a `response`
-és a `sources` a kiválasztott teljes indexelt szövegrészlet. A jogszabály relevanciáját,
+tartalmaz; a `response` a modell által írt válasz, a `sources` az összes
+felhasznált visszakeresett szövegrészlet. A jogszabály relevanciáját,
 hatályosságát és alkalmazhatóságát nem garantálja; ezek ellenőrzést igényelnek.
 
 Előzetesen indexelni kell a bank dokumentumait:
@@ -114,9 +114,8 @@ töltődnek be, legacy módban megmarad a korábbi LLM-bemelegítés. A
 dokumentumkeresés csak a végpont hívásakor indul. Az előtöltés nem gyorsítja
 magát a hosszú kontextuson végzett generálást.
 Ha nincs megfelelő
-találat, a végpont `404 RETRIEVAL_NO_SOURCES` hibát ad LLM-hívás nélkül;
-ugyanezt a hibakódot adja, ha a modell nem talál alkalmazható részletet.
-Ha a modell nem érvényes részletsorszámot ad vissza, a válasz `503 LLM_UNAVAILABLE`.
+találat, a végpont `404 RETRIEVAL_NO_SOURCES` hibát ad LLM-hívás nélkül.
+Üres modellválasz esetén a válasz `503 LLM_UNAVAILABLE`.
 Retrieval- vagy modellhiba esetén nem ad helyettesítő sikeres választ.
 Az Uvicorn terminálnaplója jelzi a keresés és a modellhívás indulását, valamint
 sikeres befejezésük időtartamát és a kérés korrelációs azonosítóját. Ez nem

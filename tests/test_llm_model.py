@@ -87,6 +87,8 @@ class LLMModelTests(unittest.TestCase):
                 "input_ids": self.model.generation_options["input_ids"],
                 "max_new_tokens": 64,
                 "do_sample": False,
+                "repetition_penalty": 1.15,
+                "no_repeat_ngram_size": 6,
                 "pad_token_id": 0,
             },
         )

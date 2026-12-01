@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -128,18 +127,6 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
         if not isinstance(response, str) or not response.strip():
             raise ModelExecutionError("The language model returned an empty response.")
         response = response.strip()
-        if response == "NINCS":
-            raise APIError(
-                404, "RETRIEVAL_NO_SOURCES", "No applicable legal excerpt was found."
-            )
-        match = re.search(r"\d+", response)
-        selected_index = int(match.group()) if match else 0
-        if not 1 <= selected_index <= len(sources):
-            raise ModelExecutionError(
-                "The language model did not return a valid document id."
-            )
-        selected_source = sources[selected_index - 1]
-        response = selected_source.text
     except TimeoutError as error:
         raise APIError(504, "GENERATION_TIMEOUT", "The generation request timed out.") from error
     except ModelExecutionError as error:
@@ -166,8 +153,9 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
         model_parameters=configuration.model_parameters,
         sources=[
             RetrievedSourceResponse.model_validate(
-                {**asdict(selected_source), "source_id": selected_source.source_id}
+                {**asdict(source), "source_id": source.source_id}
             )
+            for source in sources
         ],
     )
     _log_response(correlation_id, result.response)
