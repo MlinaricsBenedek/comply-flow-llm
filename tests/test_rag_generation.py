@@ -189,11 +189,23 @@ class RagGenerationTests(unittest.TestCase):
                 self.assertEqual(result["sources"][0]["source_id"], "Raiffeisen.txt#chunk-0")
                 prompt = self.model.prompts[-1]
                 data = json.loads(prompt.split("Data:\n", 1)[1].split("\n\n", 1)[0])
-                self.assertEqual(data["documents"], ["Raiffeisen díjszabás"])
+                self.assertEqual(
+                    data["documents"],
+                    [{"source_id": "Raiffeisen.txt#chunk-0", "text": "Raiffeisen díjszabás"}],
+                )
                 self.assertEqual(data["message"], "Miért vontak le díjat?")
                 self.assertEqual(data["facts"], {"PRICE": ["500 Ft"]})
                 self.assertEqual(data["category"], "BANK_TRANSFER_FEES")
                 self.assertIn("Write ONLY", prompt)
+                self.assertIn("Döntés: state whether the complaint is justified or unjustified.", prompt)
+                self.assertIn("Indoklás: briefly explain why.", prompt)
+                self.assertIn("Alap: identify the relevant document source_id", prompt)
+                self.assertIn("state in the decision that it cannot be determined", prompt)
+                self.assertIn(
+                    "Fizetendő díj: state the exact payable fee if it can be determined "
+                    "from the data; otherwise write 0.",
+                    prompt,
+                )
                 self.assertNotIn("OTP díjszabás", prompt)
                 query = app.state.rag_generation_service._embedding_service.queries[0]
                 self.assertIn("BANK_TRANSFER_FEES", query)

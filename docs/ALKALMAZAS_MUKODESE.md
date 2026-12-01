@@ -87,8 +87,13 @@ A `POST /generate-rag` mindkét üzemmódban külön végpont, nem módosítja a
 ```
 
 A végpont a kiválasztott bank indexében keres az üzenet, az esetleges tények
-és kategória alapján, majd a talált dokumentumrészletek alapján az LLM közvetlenül
-megválaszolja a panaszt (udvarias magyar ügyfélválasz, a forrásokra hivatkozva).
+és kategória alapján, majd a talált dokumentumrészletek alapján az LLM-től rövid
+magyar értékelést kér: jogos-e a panasz, miért, és melyik dokumentumrészlet
+alapján. A prompt külön sorban kéri a pontos fizetendő díjat, ha az az
+adatokból megállapítható; egyébként 0-t kér. A 0 díjmentességet is jelenthet.
+Hiányos vagy ellentmondásos adatoknál a prompt további ellenőrzést kér
+ahelyett, hogy kötelezően döntést hozna. A modell kimenetét és következtetését
+a szerver nem ellenőrzi automatikusan; a számítás is téves lehet.
 Nem igényel és nem fogad szabálymotor-döntést, és nem futtat automatikus
 előfeldolgozást vagy anonimizálást: szükség esetén a kliens előbb hívja a
 `/preprocessing` végpontot, és annak eredményét adja át. A válasz
