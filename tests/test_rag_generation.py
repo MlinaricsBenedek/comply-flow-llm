@@ -188,12 +188,12 @@ class RagGenerationTests(unittest.TestCase):
                 self.assertEqual(result["model_parameters"]["max_new_tokens"], 64)
                 self.assertEqual(result["sources"][0]["source_id"], "Raiffeisen.txt#chunk-0")
                 prompt = self.model.prompts[-1]
-                data = json.loads(prompt.split("\n", 1)[1])
+                data = json.loads(prompt.split("Data:\n", 1)[1].split("\n\n", 1)[0])
                 self.assertEqual(data["documents"], ["Raiffeisen díjszabás"])
                 self.assertEqual(data["message"], "Miért vontak le díjat?")
                 self.assertEqual(data["facts"], {"PRICE": ["500 Ft"]})
                 self.assertEqual(data["category"], "BANK_TRANSFER_FEES")
-                self.assertIn("ügyfélszolgálati", prompt)
+                self.assertIn("Write ONLY", prompt)
                 self.assertNotIn("OTP díjszabás", prompt)
                 query = app.state.rag_generation_service._embedding_service.queries[0]
                 self.assertIn("BANK_TRANSFER_FEES", query)

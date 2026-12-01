@@ -237,7 +237,7 @@ def create_app(
 
         default_model_name = os.getenv(
             "DEFAULT_LLM_MODEL",
-            "qwen2.5-0.5b-instruct" if legacy_mode else "qwen2.5-1.5b-instruct",
+            "qwen2.5-0.5b-instruct" if legacy_mode else "qwen2.5-3b-instruct",
         )
         models = {
             default_model_name: QwenModel(
@@ -247,7 +247,7 @@ def create_app(
                         "QWEN_MODEL_NAME",
                         "Qwen/Qwen2.5-0.5B-Instruct"
                         if legacy_mode
-                        else "Qwen/Qwen2.5-1.5B-Instruct",
+                        else "Qwen/Qwen2.5-3B-Instruct",
                     ),
                 ),
                 **qwen2_5_params,
