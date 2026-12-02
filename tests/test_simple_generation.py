@@ -330,16 +330,23 @@ class SimpleGenerationTests(unittest.TestCase):
         self.app = app
         self.assertEqual(
             self.request("GET", "/models").json()["models"],
-            [{"name": "qwen2.5-1.5b-instruct", "is_default": True}],
+            [{"name": "qwen2.5-3b-instruct", "is_default": True}],
         )
         self.assertEqual(
-            app.state.llm_service._models["qwen2.5-1.5b-instruct"].model_name,
-            "Qwen/Qwen2.5-1.5B-Instruct",
+            app.state.llm_service._models["qwen2.5-3b-instruct"].model_name,
+            "Qwen/Qwen2.5-3B-Instruct",
         )
 
-    def test_startup_does_not_run_the_model(self) -> None:
+    def test_startup_does_not_run_the_model_when_warmup_is_disabled(self) -> None:
+        with patch.dict(os.environ, {"RAG_WARMUP_ENABLED": "false"}):
+            app = create_app(
+                state_builder=self.app.state.state_builder,
+                generation_service=self.service,
+                mode="simple",
+            )
+
         async def run_lifespan() -> None:
-            async with self.app.router.lifespan_context(self.app):
+            async with app.router.lifespan_context(app):
                 self.assertEqual(self.model.prompts, [])
 
         asyncio.run(run_lifespan())

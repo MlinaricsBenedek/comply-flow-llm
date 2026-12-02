@@ -1,8 +1,13 @@
+import re
 import unittest
 from collections.abc import Sequence
 
 from app.services.document_chunker import DocumentChunker
 from app.services.document_indexer import DocumentIndexer
+
+
+def word_offsets(text: str) -> list[tuple[int, int]]:
+    return [match.span() for match in re.finditer(r"\S+", text)]
 
 
 class FakeEmbeddingService:
@@ -37,7 +42,7 @@ class DocumentIndexerTests(unittest.TestCase):
         self.embedding_service = FakeEmbeddingService()
         self.vector_store = FakeVectorStore()
         self.indexer = DocumentIndexer(
-            chunker=DocumentChunker(chunk_size=12, overlap=3),
+            chunker=DocumentChunker(chunk_size=3, overlap=1, token_offsets=word_offsets),
             embedding_service=self.embedding_service,
             vector_store=self.vector_store,
         )

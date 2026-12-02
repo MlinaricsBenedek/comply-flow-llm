@@ -1874,10 +1874,14 @@ class APIWorkflowTests(unittest.TestCase):
             for filename, content in expected.items():
                 Path(directory, filename).write_text(content, encoding="utf-8")
 
-            self.app = create_app(
-                generation_service=self.generation_service,
-                reference_documents_dir=directory,
-            )
+            with patch(
+                "app.services.document_chunker.HuggingFaceTokenOffsets",
+                lambda: (lambda text: [m.span() for m in re.finditer(r"\S+", text)]),
+            ):
+                self.app = create_app(
+                    generation_service=self.generation_service,
+                    reference_documents_dir=directory,
+                )
 
         self.assertEqual(self.app.state.reference_documents, expected)
         chunks = self.app.state.reference_document_chunks

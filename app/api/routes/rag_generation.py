@@ -35,6 +35,7 @@ class RagGenerationRequest(BaseModel):
     retrieval_min_similarity: float | None = Field(
         default=None, ge=0, le=1, allow_inf_nan=False, strict=True
     )
+    document_only: bool = False
     model_name: str | None = Field(default=None, min_length=1)
     model_parameters: ModelParameters | None = None
 
@@ -79,19 +80,21 @@ def _log_response(correlation_id: str, response: str) -> None:
 )
 def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationResponse:
     llm_service = request.app.state.llm_service
-    if llm_service is None:
-        raise APIError(503, "LLM_UNAVAILABLE", "The language model service is unavailable.")
-    try:
-        configuration = llm_service.model_configuration(
-            payload.model_name,
-            payload.model_parameters.model_dump(exclude_none=True)
-            if payload.model_parameters is not None
-            else None,
-        )
-    except UnknownModelError as error:
-        raise APIError(400, "MODEL_NOT_SUPPORTED", "The requested model is not supported.") from error
-    except InvalidModelParameters as error:
-        raise APIError(400, "MODEL_PARAMETERS_INVALID", "The model parameters are invalid.") from error
+    configuration = None
+    if not payload.document_only:
+        if llm_service is None:
+            raise APIError(503, "LLM_UNAVAILABLE", "The language model service is unavailable.")
+        try:
+            configuration = llm_service.model_configuration(
+                payload.model_name,
+                payload.model_parameters.model_dump(exclude_none=True)
+                if payload.model_parameters is not None
+                else None,
+            )
+        except UnknownModelError as error:
+            raise APIError(400, "MODEL_NOT_SUPPORTED", "The requested model is not supported.") from error
+        except InvalidModelParameters as error:
+            raise APIError(400, "MODEL_PARAMETERS_INVALID", "The model parameters are invalid.") from error
 
     rag_service = request.app.state.rag_generation_service
     correlation_id = request.state.correlation_id
@@ -119,6 +122,23 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
     if not sources:
         raise APIError(404, "RETRIEVAL_NO_SOURCES", "No relevant document excerpts were found.")
 
+    source_responses = [
+        RetrievedSourceResponse.model_validate({**asdict(source), "source_id": source.source_id})
+        for source in sources
+    ]
+    if payload.document_only:
+        best_source = max(sources, key=lambda source: source.similarity)
+        result = GenerationResponse(
+            response=best_source.text.strip() or best_source.text,
+            prompt_version="rag-document-only",
+            model_name=None,
+            model_id=None,
+            model_parameters={},
+            sources=source_responses,
+        )
+        _log_response(correlation_id, result.response)
+        return result
+
     prompt = rag_service.build_prompt(payload.message, payload.facts, payload.category, sources)
     start = perf_counter()
     logger.info("RAG: modellhivas indul correlation_id=%s", correlation_id)
@@ -126,10 +146,18 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
         response = llm_service.execute(prompt, configuration)
         if not isinstance(response, str) or not response.strip():
             raise ModelExecutionError("The language model returned an empty response.")
+        response = response.strip()
     except TimeoutError as error:
         raise APIError(504, "GENERATION_TIMEOUT", "The generation request timed out.") from error
     except ModelExecutionError as error:
         request.state.llm_model_name = configuration.model_name
+        logger.error(
+            "RAG: modellhiba (%.1f mp) ok=%r correlation_id=%s",
+            perf_counter() - start,
+            error.__cause__ or error,
+            correlation_id,
+            exc_info=error,
+        )
         raise APIError(503, "LLM_UNAVAILABLE", "The language model is unavailable.") from error
     logger.info(
         "RAG: modellhivas kesz (%.1f mp) correlation_id=%s",
@@ -138,17 +166,12 @@ def generate_rag(payload: RagGenerationRequest, request: Request) -> GenerationR
     )
 
     result = GenerationResponse(
-        response=response.strip(),
+        response=response,
         prompt_version="rag",
         model_name=configuration.model_name,
         model_id=configuration.model_id,
         model_parameters=configuration.model_parameters,
-        sources=[
-            RetrievedSourceResponse.model_validate(
-                {**asdict(source), "source_id": source.source_id}
-            )
-            for source in sources
-        ],
+        sources=source_responses,
     )
     _log_response(correlation_id, result.response)
     return result

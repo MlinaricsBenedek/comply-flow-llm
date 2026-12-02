@@ -1,6 +1,11 @@
+import os
 import re
-from collections.abc import Mapping
+from bisect import bisect_left
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from threading import Lock
+
+TokenOffsets = Callable[[str], Sequence[tuple[int, int]]]
 
 
 @dataclass(frozen=True)
@@ -12,10 +17,53 @@ class DocumentChunk:
     end_char: int
 
 
+class HuggingFaceTokenOffsets:
+    """Lazily loads the embedding model's tokenizer and returns token character offsets."""
+
+    def __init__(self, model_name: str | None = None) -> None:
+        self.model_name = model_name
+        self._tokenizer = None
+        self._lock = Lock()
+
+    def __call__(self, text: str) -> list[tuple[int, int]]:
+        if self._tokenizer is None:
+            with self._lock:
+                if self._tokenizer is None:
+                    from transformers import AutoTokenizer
+
+                    from app.config import hugging_face_token_options
+                    from app.services.embedding_service import DEFAULT_EMBEDDING_MODEL
+
+                    name = self.model_name or os.getenv(
+                        "EMBEDDING_MODEL_NAME", DEFAULT_EMBEDDING_MODEL
+                    )
+                    self._tokenizer = AutoTokenizer.from_pretrained(
+                        name, **hugging_face_token_options()
+                    )
+        encoded = self._tokenizer(
+            text,
+            add_special_tokens=False,
+            return_offsets_mapping=True,
+            verbose=False,
+        )
+        return [tuple(offset) for offset in encoded["offset_mapping"]]
+
+
 class DocumentChunker:
+    """Splits documents into chunks of at most chunk_size tokens (embedding tokenizer).
+
+    The default size leaves room for the "passage: " prefix and special tokens within
+    the embedding model's 512-token limit.
+    """
+
     _sentence_boundary = re.compile(r"[.!?][\"'»”’)]*(?:[ \t]+|\n+)")
 
-    def __init__(self, chunk_size: int = 2400, overlap: int = 300) -> None:
+    def __init__(
+        self,
+        chunk_size: int = 400,
+        overlap: int = 60,
+        token_offsets: TokenOffsets | None = None,
+    ) -> None:
         if (
             not isinstance(chunk_size, int)
             or isinstance(chunk_size, bool)
@@ -33,6 +81,7 @@ class DocumentChunker:
 
         self.chunk_size = chunk_size
         self.overlap = overlap
+        self._token_offsets = token_offsets or HuggingFaceTokenOffsets()
 
     def chunk_documents(
         self,
@@ -47,35 +96,40 @@ class DocumentChunker:
         if not text.strip():
             return []
 
+        offsets = [(s, e) for s, e in self._token_offsets(text) if e > s]
+        if not offsets:
+            return []
+        starts = [s for s, _ in offsets]
+        token_count = len(offsets)
+
         chunks: list[DocumentChunk] = []
-        start = 0
-        text_length = len(text)
-        while start < text_length:
-            end = min(start + self.chunk_size, text_length)
-            if end < text_length:
-                end = self._find_chunk_end(text, start, end)
+        start_token = 0
+        while start_token < token_count:
+            limit_token = min(start_token + self.chunk_size, token_count)
+            start = starts[start_token]
+            limit = offsets[limit_token - 1][1]
+            end = limit
+            if limit_token < token_count:
+                end = self._find_chunk_end(text, start, limit)
 
-            content_start = start
-            while content_start < end and text[content_start].isspace():
-                content_start += 1
             content_end = end
-            while content_end > content_start and text[content_end - 1].isspace():
+            while content_end > start and text[content_end - 1].isspace():
                 content_end -= 1
-
-            if content_start < content_end:
+            if start < content_end:
                 chunks.append(
                     DocumentChunk(
                         document_name=document_name,
                         chunk_index=len(chunks),
-                        text=text[content_start:content_end],
-                        start_char=content_start,
+                        text=text[start:content_end],
+                        start_char=start,
                         end_char=content_end,
                     )
                 )
 
-            if end == text_length:
+            end_token = bisect_left(starts, end)
+            if end_token >= token_count:
                 break
-            start = self._find_next_start(text, start, end)
+            start_token = max(start_token + 1, end_token - self.overlap)
 
         return chunks
 
@@ -95,6 +149,9 @@ class DocumentChunker:
         if sentence_ends:
             return sentence_ends[-1]
 
+        if limit == len(text) or text[limit].isspace():
+            return limit
+
         for separator in ("\n", " ", "\t"):
             separator_end = segment.rfind(separator)
             if separator_end >= minimum - start:
@@ -102,8 +159,4 @@ class DocumentChunker:
 
         return limit
 
-    def _find_next_start(self, text: str, start: int, end: int) -> int:
-        next_start = max(start + 1, end - self.overlap)
-        while next_start < end and text[next_start].isspace():
-            next_start += 1
-        return next_start
+

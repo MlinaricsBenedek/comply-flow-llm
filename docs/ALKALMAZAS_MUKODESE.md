@@ -1,4 +1,21 @@
-# Az alkalmazás működése
+﻿# Az alkalmazás működése
+
+## NVIDIA GPU használata
+
+A `requirements.txt` CUDA 13.0-s PyTorchot telepít. Ehhez kompatibilis NVIDIA
+GPU és illesztőprogram szükséges; a GPU nélküli telepítéshez másik PyTorch
+csomagváltozat kell. A telepítés és ellenőrzés a projekt virtuális
+környezetében Windows alatt:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+Az API-t is ugyanebből a környezetből kell indítani. A beágyazó modell CUDA-ra
+kerül, ha a PyTorch elérhetőnek látja; az LLM eszközét az automatikus
+eszközkiosztás választja ki, ezért a tényleges GPU-használatot is ellenőrizni
+kell. Induláskori előtöltésnél a modellek memóriát foglalnak.
 
 ## Alapértelmezett működés
 
@@ -26,8 +43,8 @@ vagy környezeti változó `true` értéket ad meg. Ilyenkor a rendszer figyelme
 naplóz. A `temperature` és `top_p` mintavételezés nélkül nem kerül a modellhez;
 a válasz `model_parameters` mezője a ténylegesen használt értékeket mutatja.
 A `GET /models` mindkét üzemmódban kilistázza a választható modellneveket;
-egyszerű módban alapértelmezés szerint ez a `qwen2.5-1.5b-instruct`
-(`Qwen/Qwen2.5-1.5B-Instruct`). A modell neve és azonosítója továbbra is
+egyszerű módban alapértelmezés szerint ez a `qwen2.5-3b-instruct`
+(`Qwen/Qwen2.5-3B-Instruct`). A modell neve és azonosítója továbbra is
 beállítható a `DEFAULT_LLM_MODEL`, illetve a `QWEN2_5_MODEL_NAME` változóval.
 
 A Hugging Face-token opcionálisan a `HF_TOKEN` környezeti változóban, vagy a
@@ -50,13 +67,14 @@ a klienshez kerül; az egyszerű `/generate` végpont nem futtatja automatikusan
 az előfeldolgozást, és csak a megadott három szabálymezőt használja.
 
 Az egyszerű `/generate` esetén nincs dokumentumbetöltés, embedding vagy
-retrieval; egyszerű módban nincs kérésadat-fájlnaplózás vagy induláskori
-modellbemelegítés. A modell súlyai a
+retrieval; egyszerű módban nincs kérésadat-fájlnaplózás. A RAG előtöltése
+az egyszerű `/generate` által is használt alapértelmezett LLM-et betölti.
+A modell súlyai a
 szokásos Hugging Face gyorsítótárba kerülhetnek; az egyszerű `/generate`
 kérésadatai nem kerülnek alkalmazásoldali tárolóba.
 Az API működési naplója továbbra is rögzíthet kérésmetaadatokat és hibakódokat.
 
-## Önálló RAG-alapú értékelés
+## Önálló RAG-alapú jogszabálykeresés
 
 A `POST /generate-rag` mindkét üzemmódban külön végpont, nem módosítja a
 `/generate` működését. Kötelező a nem üres `message`; opcionális a `bank`
@@ -68,14 +86,21 @@ A `POST /generate-rag` mindkét üzemmódban külön végpont, nem módosítja a
 {"message":"Miért vontak le átutalási díjat?","bank":"OTP","retrieval_top_k":5}
 ```
 
-A végpont a kiválasztott bank indexében keres, és a találatok szövegét az
-üzenettel és az esetleges tényekkel együtt az LLM-nek adja értékelésre.
+A végpont a kiválasztott bank indexében keres az üzenet, az esetleges tények
+és kategória alapján, majd a talált dokumentumrészletek alapján az LLM-től rövid
+magyar értékelést kér: jogos-e a panasz, miért, és melyik dokumentumrészlet
+alapján. A prompt külön sorban kéri a pontos fizetendő díjat, ha az az
+adatokból megállapítható; egyébként 0-t kér. A 0 díjmentességet is jelenthet.
+Hiányos vagy ellentmondásos adatoknál a prompt további ellenőrzést kér
+ahelyett, hogy kötelezően döntést hozna. A modell kimenetét és következtetését
+a szerver nem ellenőrzi automatikusan; a számítás is téves lehet.
 Nem igényel és nem fogad szabálymotor-döntést, és nem futtat automatikus
 előfeldolgozást vagy anonimizálást: szükség esetén a kliens előbb hívja a
 `/preprocessing` végpontot, és annak eredményét adja át. A válasz
 `response`, `sources`, modelladatok és `prompt_version: "rag"` mezőket
-tartalmaz. A források és az LLM kimenete nem garantálja az értékelés
-ténybeli helyességét; a következtetés ellenőrzést igényelhet.
+tartalmaz; a `response` a modell által írt válasz, a `sources` az összes
+felhasznált visszakeresett szövegrészlet. A jogszabály relevanciáját,
+hatályosságát és alkalmazhatóságát nem garantálja; ezek ellenőrzést igényelnek.
 
 Előzetesen indexelni kell a bank dokumentumait:
 `python -m app.services.index_documents --bank OTP` vagy
@@ -83,14 +108,24 @@ Előzetesen indexelni kell a bank dokumentumait:
 A `VECTOR_STORE_DIR`, `EMBEDDING_MODEL_NAME`, `RETRIEVAL_TOP_K` és
 `RETRIEVAL_MIN_SIMILARITY` beállításokat ez a végpont is használja; az
 embedding modellnek az indexeléskor használttal egyeznie kell.
-A `RETRIEVAL_ENABLED` kapcsoló az új végpontra nem vonatkozik. A keresés
-és az embedding modell csak az új végpont hívásakor indul. Ha nincs megfelelő
-találat, a végpont `404 RETRIEVAL_NO_SOURCES` hibát ad LLM-hívás nélkül;
-retrieval- vagy modellhiba esetén nem ad helyettesítő sikeres választ.
+A `RETRIEVAL_ENABLED` kapcsoló az új végpontra nem vonatkozik. Alapértelmezésben
+az API induláskor előtölti és röviden bemelegíti a RAG embeddingmodelljét és
+az alapértelmezett LLM-et; az API csak ezek sikeres betöltése után fogad
+kéréseket. A folyamat időt és memóriát igényel, minden worker saját példányt
+tölt be. A bemelegítés hibája a naplóba kerül és megakadályozza az indulást.
+Kikapcsolható az indítás előtt beállított `RAG_WARMUP_ENABLED=false`
+környezeti változóval; ilyenkor az egyszerű módban a modellek első használatkor
+töltődnek be, legacy módban megmarad a korábbi LLM-bemelegítés. A
+dokumentumkeresés csak a végpont hívásakor indul. Az előtöltés nem gyorsítja
+magát a hosszú kontextuson végzett generálást.
+Ha nincs megfelelő
+találat, a végpont `404 RETRIEVAL_NO_SOURCES` hibát ad LLM-hívás nélkül.
+Üres modellválasz esetén a válasz `503 LLM_UNAVAILABLE`.
+Retrieval- vagy modellhiba esetén nem ad helyettesítő sikeres választ.
 Az Uvicorn terminálnaplója jelzi a keresés és a modellhívás indulását, valamint
 sikeres befejezésük időtartamát és a kérés korrelációs azonosítóját. Ez nem
-mutatja a generálás közbeni előrehaladást; az első modellhívás idejébe a modell
-betöltése is beleszámít.
+mutatja a generálás közbeni előrehaladást; kikapcsolt előtöltés esetén az első
+modellhívás idejébe a modell betöltése is beleszámít.
 A sikeres `/generate-rag` válasz szövege a repository
 `logs/rag_responses.jsonl` fájljába is bekerül, időponttal és korrelációs
 azonosítóval, soronként egy JSON-objektumként. A fájl érzékeny adatokat is
@@ -259,7 +294,7 @@ A kérés `X-Correlation-ID` fejlécét a szerver csak biztonságos karakterekke
 
 Az alkalmazás alapértelmezés szerint a repository `prompts` könyvtárából tölti be a promptokat, így külön `PROMPT_DIR` beállítás nélkül is elindul a generálási szolgáltatás. Egyedi könyvtár a `PROMPT_DIR` változóval adható meg. Ha a könyvtár vagy az alapértelmezett prompt nem érhető el, az alkalmazás naplózza a konfigurációs hibát, elindul, a `/generate` pedig strukturált `503` választ ad. A `/health` továbbra is egyszerű folyamat-állapotjelzés.
 
-Az OTP szabályfájlok: `OTP-Uzletszabalyzat.txt`, `2012. évi CXVI. törvény a pénzügyi.txt` és `OTP-HIRDETMÉNY.txt`; a Raiffeisen fájljai: `2012. évi CXVI. törvény a pénzügyi.txt`, `HIRDETENY-Raiffeisen.txt` és `Lakossagi-uzletszabalyzat-Raiffeisen.txt`. Alapértelmezett mappájuk rendre `C:\Users\<felhasználó>\OTP` és `C:\Users\<felhasználó>\Raiffeisen`. Mappák külön állíthatók az `OTP_RULES_DIR` és `RAIFFEISEN_RULES_DIR` változókkal; a korábbi `REFERENCE_DOCUMENTS_DIR` beállítás továbbra is az OTP mappára vonatkozik. A szövegek UTF-8, BOM-os UTF-8, BOM-os UTF-16 és magyar Windows-1250 kódolással olvashatók. A `DocumentChunker` legfeljebb 2400 karakteres, 300 karakteres átfedésű darabokat készít. A forrásfájlok indexelése külön futtatandó: `python -m app.services.index_documents --bank OTP` vagy `python -m app.services.index_documents --bank Raiffeisen`; egy futás csak a kiválasztott bank fájljait olvassa be és indexeli. A `/generate` kérés `bank` mezője (`OTP` vagy `Raiffeisen`, alapértelmezése `OTP`) kizárólag a megfelelő bank vektorindexéből kér vissza dokumentumrészleteket. Az OTP index a `VECTOR_STORE_DIR` gyökérben, a Raiffeisen index annak `raiffeisen` alkönyvtárában tárolódik. A retrieval engedélyezéséhez `RETRIEVAL_ENABLED=true` szükséges.
+Az OTP szabályfájlok: `OTP-Uzletszabalyzat.txt`, `2012. évi CXVI. törvény a pénzügyi.txt` és `OTP-HIRDETMÉNY.txt`; a Raiffeisen fájljai: `2012. évi CXVI. törvény a pénzügyi.txt`, `HIRDETENY-Raiffeisen.txt` és `Lakossagi-uzletszabalyzat-Raiffeisen.txt`. Alapértelmezett mappájuk rendre `C:\Users\<felhasználó>\OTP` és `C:\Users\<felhasználó>\Raiffeisen`. Mappák külön állíthatók az `OTP_RULES_DIR` és `RAIFFEISEN_RULES_DIR` változókkal; a korábbi `REFERENCE_DOCUMENTS_DIR` beállítás továbbra is az OTP mappára vonatkozik. A szövegek UTF-8, BOM-os UTF-8, BOM-os UTF-16 és magyar Windows-1250 kódolással olvashatók. A `DocumentChunker` legfeljebb 400 tokenes, 60 tokenes átfedésű darabokat készít az embeddingmodell tokenizálójával (alapértelmezésben `EMBEDDING_MODEL_NAME`), mondat- és bekezdéshatárokra igazítva; így a darabok nem lépik át a modell 512 tokenes határát, és nem csonkulnak indexeléskor. A tokenizáló első használatkor töltődik be. A forrásfájlok indexelése külön futtatandó: `python -m app.services.index_documents --bank OTP` vagy `python -m app.services.index_documents --bank Raiffeisen`; egy futás csak a kiválasztott bank fájljait olvassa be és indexeli. A `/generate` kérés `bank` mezője (`OTP` vagy `Raiffeisen`, alapértelmezése `OTP`) kizárólag a megfelelő bank vektorindexéből kér vissza dokumentumrészleteket. Az OTP index a `VECTOR_STORE_DIR` gyökérben, a Raiffeisen index annak `raiffeisen` alkönyvtárában tárolódik. A retrieval engedélyezéséhez `RETRIEVAL_ENABLED=true` szükséges.
 
 Az embedding modell a `intfloat/multilingual-e5-small`; a dokumentumrészletek `passage: `, a keresési kérdések `query: ` prefixet kapnak, majd az embeddingek attention-mask szerinti mean pooling és L2-normalizálás után kerülnek a ChromaDB-be. Az `EmbeddingService` lustán tölti be a modellt. A `VECTOR_STORE_DIR` gyökérkönyvtárban az OTP index tárolódik, a Raiffeisen index pedig annak `raiffeisen` alkönyvtárában. Az indexelő parancs bankonként fut: `python -m app.services.index_documents --bank OTP` vagy `python -m app.services.index_documents --bank Raiffeisen`; minden futás csak a kiválasztott bank fájljait olvassa és indexeli. A fájlmappákat az `OTP_RULES_DIR` és `RAIFFEISEN_RULES_DIR` (régi OTP-beállításként a `REFERENCE_DOCUMENTS_DIR`), a vektortár gyökerét a `VECTOR_STORE_DIR`, az embedding modellt az `EMBEDDING_MODEL_NAME` adja meg. Indexelés nem fut automatikusan az API indulásakor vagy az ügyfélüzenet feldolgozásakor.
 

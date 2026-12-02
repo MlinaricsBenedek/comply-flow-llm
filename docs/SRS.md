@@ -6,7 +6,7 @@ Az `APP_MODE=simple` módban a `POST /generate` a kötelező `rule_decision` és
 `rule_reason` mezőket, valamint az opcionális `matched_rules` listát használja;
 a korábbi kérésformátum `input_data` objektumából is kiolvassa e mezőket.
 Modell és modellparaméterek opcionálisan választhatók; az alapértelmezett modell
-a `Qwen/Qwen2.5-1.5B-Instruct`. A többi elfogadott korábbi kérésmezőt nem
+a `Qwen/Qwen2.5-3B-Instruct`. A többi elfogadott korábbi kérésmezőt nem
 használja. A `prompts/prompt.txt` és e három mező alapján
 egyetlen LLM-hívás készíti el a válasz középső részét, a szerver pedig fix
 megszólítást és elérhetőséget illeszt hozzá. Üres modellválasz hiba. Az önálló

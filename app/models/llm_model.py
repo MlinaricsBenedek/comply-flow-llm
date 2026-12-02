@@ -66,6 +66,7 @@ class HuggingFaceChatModel:
 			generation_options = {
 				"max_new_tokens": max_new_tokens,
 				"do_sample": False,
+				"repetition_penalty": 1.05,
 				"pad_token_id": pad_token_id,
 			}
 

@@ -5,12 +5,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 import re
+from time import perf_counter
 import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.concurrency import run_in_threadpool
 
 from app.api.errors import APIError
 from app.api.request_logging import RequestFileLoggingMiddleware
@@ -235,7 +237,7 @@ def create_app(
 
         default_model_name = os.getenv(
             "DEFAULT_LLM_MODEL",
-            "qwen2.5-0.5b-instruct" if legacy_mode else "qwen2.5-1.5b-instruct",
+            "qwen2.5-0.5b-instruct" if legacy_mode else "qwen2.5-3b-instruct",
         )
         models = {
             default_model_name: QwenModel(
@@ -245,7 +247,7 @@ def create_app(
                         "QWEN_MODEL_NAME",
                         "Qwen/Qwen2.5-0.5B-Instruct"
                         if legacy_mode
-                        else "Qwen/Qwen2.5-1.5B-Instruct",
+                        else "Qwen/Qwen2.5-3B-Instruct",
                     ),
                 ),
                 **qwen2_5_params,
@@ -288,8 +290,32 @@ def create_app(
     else:
         llm_service = getattr(generation_service, "llm_service", None)
 
+    rag_service = RagGenerationService()
+    rag_warmup_enabled = _read_bool_setting("RAG_WARMUP_ENABLED", True)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if rag_warmup_enabled:
+            try:
+                if llm_service is None:
+                    raise RuntimeError("The language model service is unavailable.")
+                logger.info("RAG warmup: embedding model starting")
+                start = perf_counter()
+                await run_in_threadpool(rag_service.warm_up)
+                logger.info("RAG warmup: embedding model ready (%.1f s)", perf_counter() - start)
+                logger.info("RAG warmup: language model starting")
+                start = perf_counter()
+                configuration = llm_service.model_configuration(
+                    llm_service.default_model, {"max_new_tokens": 1}
+                )
+                await run_in_threadpool(llm_service.execute, ".", configuration)
+                logger.info("RAG warmup: language model ready (%.1f s)", perf_counter() - start)
+            except Exception:
+                logger.exception("RAG warmup failed; application startup aborted")
+                for bank_vector_store in vector_stores.values():
+                    bank_vector_store.close()
+                raise
+
         if not legacy_mode:
             yield
             return
@@ -301,19 +327,20 @@ def create_app(
         if generation_service is not None and llm_service is not None:
             default_model = llm_service.default_model
             llm_model = llm_service._models[default_model]
-            try:
-                model_start = __import__("time").perf_counter()
-                llm_model.generate(".")
-                model_time = __import__("time").perf_counter() - model_start
-                logger.info(
-                    "model_warmup_complete",
-                    extra={"model": default_model, "duration_ms": int(model_time * 1000)},
-                )
-            except Exception as error:
-                logger.warning(
-                    "model_warmup_failed",
-                    extra={"model": default_model, "error_type": type(error).__name__},
-                )
+            if not rag_warmup_enabled:
+                try:
+                    model_start = __import__("time").perf_counter()
+                    llm_model.generate(".")
+                    model_time = __import__("time").perf_counter() - model_start
+                    logger.info(
+                        "model_warmup_complete",
+                        extra={"model": default_model, "duration_ms": int(model_time * 1000)},
+                    )
+                except Exception as error:
+                    logger.warning(
+                        "model_warmup_failed",
+                        extra={"model": default_model, "error_type": type(error).__name__},
+                    )
             
             # Preload NER model (if state_builder is configured)
             if state_builder is not None:
@@ -492,7 +519,7 @@ def create_app(
 
     application.state.state_builder = state_builder
     application.state.generation_service = generation_service
-    application.state.rag_generation_service = RagGenerationService()
+    application.state.rag_generation_service = rag_service
     application.state.llm_service = llm_service
     application.state.reference_documents = reference_documents
     application.state.reference_document_chunks = reference_document_chunks
